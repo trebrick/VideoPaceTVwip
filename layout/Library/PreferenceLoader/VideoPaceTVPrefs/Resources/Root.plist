@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://apple.com">
+<plist version="1.0">
+<dict>
+    <key>items</key>
+    <array>
+        <dict>
+            <key>cell</key>
+            <string>PSGroupCell</string>
+            <key>label</key>
+            <string>General Settings</string>
+            <key>footerText</key>
+            <string>Triple-press Play/Pause on the Siri Remote during playback to cycle speeds.</string>
+        </dict>
+        <dict>
+            <key>cell</key>
+            <string>PSSwitchCell</string>
+            <key>default</key>
+            <true/>
+            <key>defaults</key>
+            <string>com.trebrick.videopacetv</string>
+            <key>key</key>
+            <string>enabled</string>
+            <key>label</key>
+            <string>Enable VideoPaceTV</string>
+            <key>PostNotification</key>
+            <string>com.trebrick.videopacetv/ReloadPrefs</string>
+        </dict>
+        <dict>
+            <key>cell</key>
+            <string>PSLinkListCell</string>
+            <key>default</key>
+            <real>1.0</real>
+            <key>defaults</key>
+            <string>com.trebrick.videopacetv</string>
+            <key>detail</key>
+            <string>PSListItemsController</string>
+            <key>key</key>
+            <string>defaultSpeed</string>
+            <key>label</key>
+            <string>Default Playback Speed</string>
+            <key>validTitles</key>
+            <array>
+                <string>1.0x (Normal)</string>
+                <string>1.25x</string>
+                <string>1.5x</string>
+                <string>1.75x</string>
+                <string>2.0x</string>
+            </array>
+            <key>validValues</key>
+            <array>
+                <real>1.0</real>
+                <real>1.25</real>
+                <real>1.5</real>
+                <real>1.75</real>
+                <real>2.0</real>
+            </array>
+            <key>PostNotification</key>
+            <string>com.trebrick.videopacetv/ReloadPrefs</string>
+        </dict>
+    </array>
+    <key>title</key>
+    <string>VideoPaceTV</string>
+</dict>
+</plist>

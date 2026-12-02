@@ -1,0 +1,10 @@
+Package: com.trebrick.videopacetv
+Name: VideoPaceTV
+Version: 1.0.0
+Architecture: appletvos-arm64
+Description: Adjust video playback speed on tvOS with Siri Remote HUD.
+Maintainer: YourName
+Author: YourName
+Section: Tweaks
+Depends: mobilesubstrate, preferenceloader
+

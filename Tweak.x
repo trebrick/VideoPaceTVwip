@@ -1,120 +1,172 @@
+#import <UIKit/UIKit.h>
 #import <AVFoundation/AVFoundation.h>
-#import <objc/runtime.h>
-#import "TVSPreferences.h"
+#import <AVKit/AVKit.h>
+#import <notify.h>
 
-#define ROCKETBOOTSTRAP_LOAD_DYNAMIC
-#import "LightMessaging/LightMessaging.h"
+#define PREFS_PATH @"/var/mobile/Library/Preferences/com.yourname.tvosvideopace.plist"
+#define NOTIFY_KEY "com.yourname.tvosvideopace/ReloadPrefs"
 
-static LMConnection connection = {
-	MACH_PORT_NULL,
-	"com.rpetrich.videopace"
-};
+static BOOL isEnabled = YES;
+static float currentMultiplier = 1.0f;
+static BOOL gesturesEnabled = YES;
 
-static float rateFactor;
-static float inverseRateFactor;
-static BOOL settingsArePrepared;
-
-static void InvalidateSettings(void)
-{
-	settingsArePrepared = NO;
+static void loadPreferences() {
+    NSDictionary *prefs = [NSDictionary dictionaryWithContentsOfFile:PREFS_PATH];
+    if (prefs) {
+        isEnabled = prefs[@"enabled"] ? [prefs[@"enabled"] boolValue] : YES;
+        gesturesEnabled = prefs[@"gestures"] ? [prefs[@"gestures"] boolValue] : YES;
+        if (prefs[@"defaultSpeed"]) {
+            currentMultiplier = [prefs[@"defaultSpeed"] floatValue];
+        }
+    }
 }
 
-static NSDictionary *ReadSettings(void)
-{
-	if (kCFCoreFoundationVersionNumber > 1000) {
-		if (!objc_getClass("PBApplication")) {
-			LMResponseBuffer buffer;
-			if (LMConnectionSendTwoWay(&connection, 0, NULL, 0, &buffer) == 0) {
-				return LMResponseConsumePropertyList(&buffer);
-			}
-		}
-		CFArrayRef keys = CFPreferencesCopyKeyList(CFSTR("com.rpetrich.videopace"), kCFPreferencesCurrentUser, kCFPreferencesCurrentHost);
-		if (!keys) {
-			return [NSDictionary dictionary];
-		}
-		CFDictionaryRef result = CFPreferencesCopyMultiple(keys, CFSTR("com.rpetrich.videopace"), kCFPreferencesCurrentUser, kCFPreferencesCurrentHost);
-		CFRelease(keys);
-		return [(id)result autorelease];
-	}
-	return [NSDictionary dictionaryWithContentsOfFile:@"/var/mobile/Library/Preferences/com.rpetrich.videopace.plist"];
+// Helper to show a sleek tvOS HUD overlay
+static void showSpeedHUD(UIViewController *vc, float speed) {
+    if (!vc || !vc.view) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSInteger hudTag = 987654;
+        UILabel *hud = [vc.view viewWithTag:hudTag];
+        if (!hud) {
+            hud = [[UILabel alloc] initWithFrame:CGRectMake(vc.view.bounds.size.width - 260, 60, 200, 64)];
+            hud.tag = hudTag;
+            hud.backgroundColor = [UIColor colorWithWhite:0.1 alpha:0.85];
+            hud.textColor = [UIColor whiteColor];
+            hud.font = [UIFont boldSystemFontOfSize:32];
+            hud.textAlignment = NSTextAlignmentCenter;
+            hud.layer.cornerRadius = 16;
+            hud.layer.masksToBounds = YES;
+            [vc.view addSubview:hud];
+        }
+        hud.text = [NSString stringWithFormat:@"%.2fx", speed];
+        hud.alpha = 1.0;
+
+        [NSObject cancelPreviousPerformRequestsWithTarget:hud];
+        [UIView animateWithDuration:0.3 delay:1.5 options:UIViewAnimationOptionCurveEaseOut animations:^{
+            hud.alpha = 0.0;
+        } completion:nil];
+    });
 }
 
-static void PrepareSettings(void)
-{
-	if (!settingsArePrepared) {
-		NSDictionary *settings = ReadSettings();
-		id temp = [settings objectForKey:[NSString stringWithFormat:@"VPEnabled-%@", [NSBundle mainBundle].bundleIdentifier]];
-		if (!temp || [temp boolValue]) {
-			temp = [settings objectForKey:@"VPRateFactor"];
-            //NSLog(@"VPRateFactor: %@", temp);
-			rateFactor = temp ? [temp floatValue] : 1.5f;
-		} else {
-			rateFactor = 1.0f;
-		}
-		inverseRateFactor = 1.0f / rateFactor;
-		settingsArePrepared = YES;
-	}
+// Helper to apply speed + fix audio algorithm immediately to active players
+static void applySpeedToPlayer(AVPlayer *player) {
+    if (!player) return;
+    if (player.currentItem) {
+        // CRITICAL FIX FOR APPLE TV APP AUDIO (Explained in Section 4)
+        player.currentItem.audioTimePitchAlgorithm = AVAudioTimePitchAlgorithmTimeDomain;
+    }
+    if (player.rate > 0.0f) {
+        player.rate = isEnabled ? currentMultiplier : 1.0f;
+    }
 }
 
 %hook AVPlayer
 
-- (void)setRate:(float)rate
-{
-	PrepareSettings();
-	%orig(rate * rateFactor);
+- (void)setRate:(float)rate {
+    if (isEnabled && rate > 0.0f) {
+        if (self.currentItem) {
+            self.currentItem.audioTimePitchAlgorithm = AVAudioTimePitchAlgorithmTimeDomain;
+        }
+        %orig(rate * currentMultiplier);
+    } else {
+        %orig(rate);
+    }
 }
 
-- (float)rate
-{
-	PrepareSettings();
-	return %orig() * inverseRateFactor;
+- (float)rate {
+    float origRate = %orig();
+    if (isEnabled && origRate > 0.0f && currentMultiplier > 0.0f) {
+        // Return normalized rate so native UI scrubbers/timers don't break
+        return origRate / currentMultiplier;
+    }
+    return origRate;
+}
+
+- (void)replaceCurrentItemWithPlayerItem:(AVPlayerItem *)item {
+    if (item) {
+        item.audioTimePitchAlgorithm = AVAudioTimePitchAlgorithmTimeDomain;
+    }
+    %orig(item);
 }
 
 %end
 
-static void machPortCallback(CFMachPortRef port, void *bytes, CFIndex size, void *info)
-{
-	LMMessage *request = bytes;
-	if (size >= sizeof(LMMessage)) {
-		if (request->head.msgh_id == 0) {
-			LMSendPropertyListReply(request->head.msgh_remote_port, ReadSettings());
-		}
-	}
-	LMResponseBufferFree(bytes);
+%hook AVPlayerItem
+
+- (void)setAudioTimePitchAlgorithm:(AVAudioTimePitchAlgorithm)algorithm {
+    // Force TimeDomain when sped up to prevent silent audio drops on surround/AC3 streams
+    if (isEnabled && currentMultiplier != 1.0f) {
+        %orig(AVAudioTimePitchAlgorithmTimeDomain);
+    } else {
+        %orig(algorithm);
+    }
 }
 
-%hook TSKPreferencesFacade
+%end
 
-- (id)valueForKeyPath:(id)keyPath {
-    %log;
-    id orig = %orig;
-    NSLog(@"= %@", orig);
-    return orig;
+// Hook AVPlayerViewController for Siri Remote Gestures
+%hook AVPlayerViewController
+
+- (void)viewDidLoad {
+    %orig();
+    if (!gesturesEnabled) return;
+
+    // 1. Double-Tap Play/Pause Button to Cycle Speeds
+    UITapGestureRecognizer *doubleTapPlay = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(tvvp_cyclePlaybackSpeed:)];
+    doubleTapPlay.allowedPressTypes = @[@(UIPressTypePlayPause)];
+    doubleTapPlay.numberOfTapsRequired = 2;
+    [self.view addGestureRecognizer:doubleTapPlay];
+
+    // 2. Long-Press Play/Pause Button to Reset Speed to 1.0x
+    UILongPressGestureRecognizer *longPressPlay = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(tvvp_resetPlaybackSpeed:)];
+    longPressPlay.allowedPressTypes = @[@(UIPressTypePlayPause)];
+    longPressPlay.minimumPressDuration = 0.8;
+    [self.view addGestureRecognizer:longPressPlay];
+
+    // Ensure single-tap Play/Pause waits briefly or doesn't conflict
+    for (UIGestureRecognizer *gr in self.view.gestureRecognizers) {
+        if ([gr isKindOfClass:[UITapGestureRecognizer class]] && gr != doubleTapPlay) {
+            UITapGestureRecognizer *tap = (UITapGestureRecognizer *)gr;
+            if ([tap.allowedPressTypes containsObject:@(UIPressTypePlayPause)] && tap.numberOfTapsRequired == 1) {
+                [tap requireGestureRecognizerToFail:doubleTapPlay];
+            }
+        }
+    }
 }
 
-- (id)valueForKey:(id)key {
-    %log;
-    id orig = %orig;
-    NSLog(@"= %@", orig);
-    return orig;
+%new
+- (void)tvvp_cyclePlaybackSpeed:(UITapGestureRecognizer *)sender {
+    if (!isEnabled || sender.state != UIGestureRecognizerStateEnded) return;
+
+    if (currentMultiplier < 1.25f) {
+        currentMultiplier = 1.25f;
+    } else if (currentMultiplier < 1.5f) {
+        currentMultiplier = 1.5f;
+    } else if (currentMultiplier < 2.0f) {
+        currentMultiplier = 2.0f;
+    } else {
+        currentMultiplier = 1.0f;
+    }
+
+    applySpeedToPlayer(self.player);
+    showSpeedHUD(self, currentMultiplier);
+}
+
+%new
+- (void)tvvp_resetPlaybackSpeed:(UILongPressGestureRecognizer *)sender {
+    if (!isEnabled || sender.state != UIGestureRecognizerStateBegan) return;
+
+    currentMultiplier = 1.0f;
+    applySpeedToPlayer(self.player);
+    showSpeedHUD(self, currentMultiplier);
 }
 
 %end
 
 %ctor {
-	%init();
-     NSString *tvs = @"/System/Library/Frameworks/TVServices.framework";
-     NSBundle *b = [NSBundle bundleWithPath:tvs];
-     [b load];
-     [%c(TVSPreferences) addObserverForDomain:@"com.rpetrich.videopace" withDistributedSynchronizationHandler:^(id object) {
-         //NSLog(@"[VideoPace] settings changed!");
-         settingsArePrepared = false;
-     }];
-	CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL, (void *)InvalidateSettings, CFSTR("com.rpetrich.videopace.settingschanged"), NULL, CFNotificationSuspensionBehaviorCoalesce);
-	if (kCFCoreFoundationVersionNumber > 1000 && objc_getClass("PBApplication")) {
-		kern_return_t err = LMStartService(connection.serverName, CFRunLoopGetCurrent(), machPortCallback);
-		if (err) {
-			NSLog(@"[VideoPace]: Unable to register mach server with error %x", err);
-		}
-	}
+    loadPreferences();
+    int token = 0;
+    notify_register_dispatch(NOTIFY_KEY, &token, dispatch_get_main_queue(), ^(int t) {
+        loadPreferences();
+    });
 }
